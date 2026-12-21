@@ -16,9 +16,14 @@ public sealed class BoxOpenApiHttpClient : IBoxOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _httpClientCacheKey = $"{nameof(BoxOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private const string _cacheKeyPrefix = nameof(BoxOpenApiHttpClient) + ":";
+    private readonly string _httpClientCacheKey = string.Create(_cacheKeyPrefix.Length + 32, Guid.NewGuid(), static (buffer, id) =>
+    {
+        _cacheKeyPrefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_cacheKeyPrefix.Length..], out _, "N");
+    });
 
-    private const string _prodBaseUrl = "https://api.box.com/2.0";
+    private static readonly Uri _prodBaseAddress = new("https://api.box.com/2.0");
 
     public BoxOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,16 +33,17 @@ public sealed class BoxOpenApiHttpClient : IBoxOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_httpClientCacheKey, (config: _config, baseUrl: _config["Box:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_httpClientCacheKey, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("Box:ApiKey");
-            string authHeaderName = state.config["Box:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["Box:AuthHeaderValueTemplate"] ?? "Bearer {token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string? baseUrl = config["Box:ClientBaseUrl"];
+            var apiKey = config.GetStringStrict("Box:ApiKey");
+            string authHeaderName = config["Box:AuthHeaderName"] ?? "Authorization";
+            string? template = config["Box:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? "Bearer " + apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
